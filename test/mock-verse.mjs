@@ -57,6 +57,11 @@ export async function startMockVerse() {
       if (k < 2) return json(res, 200, { status: "compiling", stage: "textures", progress: 0.2 + k * 0.3, etaText: "A few seconds left" });
       return json(res, 200, { status: "done", url: `http://${req.headers.host}/?vpk=ingest/${m[1]}.vpk`, vpkUrl: `http://${req.headers.host}/ingest/${m[1]}.vpk`, stats: { mode: "streamed" } });
     }
+    if (p.startsWith("/v1/upload-links")) {
+      if (!owner) return json(res, 401, { error: "sign in with your account token" });
+      if (req.method === "POST" && p === "/v1/upload-links") return json(res, 200, { url: `http://${req.headers.host}/drop/${"d".repeat(22)}`, instructions: "Open the link and drop the file.", expiresInS: 1800, expiresAt: 1790833827960 });
+      if (req.method === "GET" && (m = /^\/v1\/upload-links\/([\w-]{22})$/.exec(p))) return m[1] === "d".repeat(22) ? json(res, 200, { state: "waiting" }) : json(res, 404, { error: "unknown link" });
+    }
     if (p.startsWith("/v1/account") || p.startsWith("/v1/scenes")) {
       if (!owner) return json(res, 401, { error: "sign in with your account token" });
       if (p === "/v1/account/scenes") {
