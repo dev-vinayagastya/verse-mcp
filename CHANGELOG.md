@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- New tool `run_script` (code mode): send a short JavaScript script that chains several Verse calls, for example upload, wait for the build, add a camera tour and make a private link, and get back only the final result in one tool call. Inside the script, `verse` has one async function per tool with the same arguments and structured results; the tool description carries the full typed API.
+- Scripts run in an isolated sandbox with no network, files, timers or modules, a fresh instance per run, and fixed limits: 50 calls, 2 s of script CPU time, 32 MB memory, a wall-clock limit of up to 900 s, 200 log lines or 16 KB of logs, and a 64 KB result. One script at a time per account.
+- Each call made by a script goes through the same checks as calling the tool directly: input validation, sign-in, permissions, plan limits and rate limits. The remote server still refuses local file paths.
+- The twelve existing tools are unchanged.
+
 ## 0.1.5
 
 - Tool descriptions state real limits (file size by plan, hourly upload and upload-link allowances, tours per scene, keys per tour) and add parameter guidance the schemas cannot carry.

@@ -9,7 +9,10 @@ export interface HttpHandlerOptions {
   requireAuth?: boolean;
   fetch?: typeof fetch;
   pollIntervalMs?: number;
-  /** Called once per JSON-RPC `tools/call` with the tool name (a short label), for adoption counters. Never receives arguments. */
+  /**
+   * Called once per JSON-RPC `tools/call` with the tool name (a short label), for adoption counters,
+   * and once per call made from inside run_script as `run_script>tool`. Never receives arguments.
+   */
   onToolCall?: (tool: string) => void;
   /**
    * The origin written into links handed to the agent. A string, or a
@@ -81,7 +84,7 @@ export function createHttpHandler(o: HttpHandlerOptions) {
       }
     }
     const publicBaseUrl = (typeof o.publicBaseUrl === "function" ? o.publicBaseUrl(req) : o.publicBaseUrl) || requestOrigin(req) || o.baseUrl;
-    const server = createVerseServer({ baseUrl: o.baseUrl, credentials: creds, allowLocalFiles: false, fetch: o.fetch, pollIntervalMs: o.pollIntervalMs, publicBaseUrl });
+    const server = createVerseServer({ baseUrl: o.baseUrl, credentials: creds, allowLocalFiles: false, fetch: o.fetch, pollIntervalMs: o.pollIntervalMs, publicBaseUrl, onToolCall: o.onToolCall });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: false });
     res.on("close", () => {
       void transport.close();

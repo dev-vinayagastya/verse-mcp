@@ -2,7 +2,7 @@
 
 [![Verse MCP server](https://mcprush.com/badge/dev-vinayagastya-verse-mcp/card.svg)](https://mcprush.com/to/dev-vinayagastya-verse-mcp?ref=badge)
 
-An [MCP](https://modelcontextprotocol.io) server for [Verse Engine](https://verse.ctruh.com), which publishes 3D scenes, walkthroughs and worlds, from a single product to a whole city, as links that open in any browser on everyday devices. Connect it to Claude, ChatGPT, Cursor, VS Code or your own agent, and your assistant can publish a file or a public URL and hand you back a Verse link, embed code, a private share link or a guided camera tour.
+An [MCP](https://modelcontextprotocol.io) server for [Verse Engine](https://verse.ctruh.com), which publishes 3D scenes, walkthroughs and worlds, from a single product to a whole city, as links that open in any browser on everyday devices. A real production city (a 10-billion-triangle scene) opens from a link in a desktop browser. Connect it to Claude, ChatGPT, Cursor, VS Code or your own agent, and your assistant can publish a file or a public URL and hand you back a Verse link, embed code, a private share link or a guided camera tour.
 
 ```
 "Put https://example.com/villa.glb on Verse and give me a link I can share."
@@ -40,8 +40,25 @@ Prefer to run it locally, with an API key? See [Setup (stdio)](#setup-stdio) bel
 | `list_camera_paths`, `set_camera_path`, `reset_auto_camera_path`, `delete_camera_path` | Guided tours: read, author, re-plan the automatic fly-through, or delete one. |
 | `create_upload_link` | For a file the user has but cannot hand over (a chat attachment, a file on a phone): a 30-minute, single-use link where they drop it; it lands in their account. |
 | `get_upload_link_status` | What happened to an upload link: waiting, uploading, building, done (scene and link), failed or expired. |
+| `run_script` | Code mode: run a short script that chains several of the tools above and returns only the final result, in one call. See below. |
 
 Every tool is a thin wrapper over the public REST API ([API reference](https://verse.ctruh.com/docs/#/api)) through [`@ctruhtech/verse-sdk`](https://www.npmjs.com/package/@ctruhtech/verse-sdk). There is no world-generation tool, because the API has no such endpoint. Share links do not expire on their own; the API has no expiry, so revoke a private link to end access. Errors come back as one plain sentence.
+
+## Code mode (`run_script`)
+
+Instead of one tool call per step, the assistant can send a short JavaScript script and get back only what it returns. The script is the body of an async function; inside it, `verse` has one async function per tool, in camelCase (`verse.uploadScene`, `verse.getSceneStatus`, `verse.createShareLink`, ...), taking the same arguments as the tool and returning its structured result. A failed call throws an `Error` with the tool's message. The tool description lists the full typed API, so the assistant needs nothing else.
+
+```js
+const up = await verse.uploadScene({ source: "https://example.com/villa.glb", wait_seconds: 840 });
+if (up.status !== "done") return { sceneId: up.scene, status: up.status };
+await verse.resetAutoCameraPath({ scene: up.scene });
+const s = await verse.createShareLink({ scene: up.scene, visibility: "private" });
+return { link: s.link, sceneId: up.scene };
+```
+
+The answer is `{ result, logs, calls, truncated }`: the returned value, lines from `console.log`, each call with its duration and outcome, and whether anything was cut to fit. Errors name the script line and the calls that completed before the failure.
+
+Scripts can use only `verse`, `console.log` and `sleep(ms)`: no network, files, timers, modules or process. Every run starts from a fresh, isolated instance and nothing is kept between runs. Limits: 50 calls per script, 2 s of script CPU time (waiting on calls does not count), 32 MB memory, `timeout_seconds` wall clock (default 120, max 900), 200 log lines or 16 KB of logs, a 64 KB result, and one script at a time per account. Each call has the same sign-in, permissions, plan limits and rate limits as calling the tool directly, and the remote server still refuses local file paths. Progress notifications are sent while a script runs.
 
 ## Credentials
 

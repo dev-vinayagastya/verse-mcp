@@ -1,6 +1,6 @@
 import { VerseClient } from "@ctruhtech/verse-sdk";
 
-export const VERSION = "0.1.5";
+export const VERSION = "0.2.0";
 export const DEFAULT_BASE_URL = "https://verse.ctruh.com";
 
 export interface Credentials {

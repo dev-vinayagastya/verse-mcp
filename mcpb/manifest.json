@@ -1,0 +1,118 @@
+{
+  "manifest_version": "0.3",
+  "name": "verse",
+  "display_name": "Verse",
+  "version": "0.2.0",
+  "description": "Publish 3D scenes, walkthroughs and worlds as links that open in any browser, via Verse Engine.",
+  "long_description": "Verse Engine publishes any 3D scene, walkthrough or world, from a single product to a whole city, as one link that opens in any browser. A real production city (a 10-billion-triangle scene) opens from a link in a desktop browser. Ask your assistant to publish from a file on your computer or a public URL, check the build, set who can see it, make private share links, get embed code for your site and set up guided camera tours. You need a free Verse account and an API key from verse.ctruh.com/account.",
+  "author": {
+    "name": "Ctruh",
+    "email": "hello@ctruh.com",
+    "url": "https://verse.ctruh.com"
+  },
+  "homepage": "https://verse.ctruh.com/mcp",
+  "documentation": "https://verse.ctruh.com/docs/#/mcp",
+  "support": "https://github.com/dev-vinayagastya/verse-mcp/issues",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dev-vinayagastya/verse-mcp"
+  },
+  "icon": "icon.png",
+  "license": "MIT",
+  "keywords": [
+    "3d",
+    "glb",
+    "gltf",
+    "fbx",
+    "ifc",
+    "viewer",
+    "share",
+    "embed"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "server/dist/cli.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/dist/cli.js"
+      ],
+      "env": {
+        "VERSE_API_KEY": "${user_config.api_key}"
+      }
+    }
+  },
+  "user_config": {
+    "api_key": {
+      "type": "string",
+      "title": "Verse API key",
+      "description": "Create one at verse.ctruh.com/account \u2192 API keys",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "tools": [
+    {
+      "name": "upload_scene",
+      "description": "Upload a 3D file (local path or public URL) and get a Verse link."
+    },
+    {
+      "name": "get_scene_status",
+      "description": "Check a scene's build status."
+    },
+    {
+      "name": "list_scenes",
+      "description": "List your scenes."
+    },
+    {
+      "name": "create_share_link",
+      "description": "Set a scene's visibility and create a share link."
+    },
+    {
+      "name": "revoke_share_link",
+      "description": "Revoke a private share link."
+    },
+    {
+      "name": "get_embed_code",
+      "description": "Get embed code for a scene."
+    },
+    {
+      "name": "list_camera_paths",
+      "description": "List a scene's camera paths."
+    },
+    {
+      "name": "set_camera_path",
+      "description": "Create a camera path (guided tour)."
+    },
+    {
+      "name": "reset_auto_camera_path",
+      "description": "Reset a scene's automatic camera path."
+    },
+    {
+      "name": "create_upload_link",
+      "description": "Create a single-use link where the user drops a 3D file into their account."
+    },
+    {
+      "name": "get_upload_link_status",
+      "description": "Check an upload link: waiting, uploading, building, done or failed."
+    },
+    {
+      "name": "delete_camera_path",
+      "description": "Delete one guided camera tour from a scene."
+    },
+    {
+      "name": "run_script",
+      "description": "Run a short script that chains several Verse calls and returns only the final result."
+    }
+  ],
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  }
+}

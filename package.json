@@ -1,6 +1,6 @@
 {
   "name": "@ctruhtech/verse-mcp",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "MCP server for Verse Engine: publish 3D scenes, walkthroughs and worlds as links that open in any browser, from Claude, ChatGPT, Cursor or any MCP client. Sign in at https://verse.ctruh.com/mcp, or run locally.",
   "homepage": "https://verse.ctruh.com/docs/#/mcp",
   "repository": {
@@ -39,13 +39,14 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test test/mock.test.mjs",
-    "test:integration": "npm run build && node --test test/integration.test.mjs",
+    "test": "npm run build && node --test test/mock.test.mjs test/codemode.test.mjs",
     "prepublishOnly": "npm run typecheck && npm test"
   },
   "dependencies": {
     "@ctruhtech/verse-sdk": "^4.0.0",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "quickjs-emscripten-core": "0.32.0",
     "zod": "3.25.76"
   },
   "devDependencies": {

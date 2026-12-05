@@ -8,6 +8,7 @@ import type { JobRecord, SceneSummary, VerseClient } from "@ctruhtech/verse-sdk"
 import { VerseError } from "@ctruhtech/verse-sdk";
 import { VERSION, makeClient, type Credentials } from "./config.js";
 import { ToolError, plainError, sceneIdOf } from "./util.js";
+import { BusyError, LIMITS, accountKeyOf, callTool, declarationFor, runScript, type ToolSpec } from "./codemode.js";
 
 export interface ServerOptions {
   baseUrl: string;
@@ -23,6 +24,11 @@ export interface ServerOptions {
    * agent links on its public address. Default `baseUrl`.
    */
   publicBaseUrl?: string;
+  /**
+   * Adoption counter for calls made from inside run_script, labelled
+   * `run_script>tool`. The top-level call is counted by the transport. Never receives arguments.
+   */
+  onToolCall?: (tool: string) => void;
 }
 
 const instructionsFor = (localFiles: boolean) =>
@@ -39,6 +45,9 @@ const sceneArg = z.string().min(3).max(600).describe("Scene id (e.g. palm-villa-
 const KINDS = ["splat", "cloud", "ifc", "usd", "fbx", "obj"] as const;
 
 type ToolResult = { content: { type: "text"; text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
+
+/** The `verse` declaration depends only on the schemas, which are the same for every server. */
+let cachedDeclaration: string | null = null;
 
 const okRaw = (text: string, data?: Record<string, unknown>): ToolResult => ({ content: [{ type: "text", text }], ...(data ? { structuredContent: data } : {}) });
 
@@ -59,6 +68,13 @@ export function createVerseServer(opts: ServerOptions): McpServer {
   };
 
   const ok = (text: string, data?: Record<string, unknown>): ToolResult => okRaw(pub(text), data ? pub(data) : undefined);
+
+  /** Every tool is registered through here, so run_script can call the same handler, schemas and checks. */
+  const registry = new Map<string, ToolSpec>();
+  const tool = (name: string, config: any, handler: (args: any, extra: any) => Promise<ToolResult>) => {
+    registry.set(name, { name, title: config.title, inputSchema: config.inputSchema, outputSchema: config.outputSchema, handler });
+    return server.registerTool(name, config, handler as any);
+  };
 
   const needAccount = (what: string) => {
     if (!hasAccount) throw new ToolError(`${what} needs a Verse key; set VERSE_API_KEY to an API key from your Account page (${linkBase}/account, "API keys") or your account token.`);
@@ -96,7 +112,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
   function progressNotifier(extra: any) {
     const token = extra?._meta?.progressToken;
     let last = -1;
-    return async (progress: number, total: number, message: string) => {
+    return async (progress: number, total: number | undefined, message: string) => {
       if (token === undefined || token === null) return;
       if (progress <= last) return; // never report a step backwards
       last = progress;
@@ -111,19 +127,19 @@ export function createVerseServer(opts: ServerOptions): McpServer {
   const linkOf = (rec: JobRecord | SceneSummary | string): string => client.shareLink(rec as any);
 
   // ── upload_scene ──────────────────────────────────────────────────────
-  server.registerTool(
+  tool(
     "upload_scene",
     {
       title: "Publish a 3D scene and get a Verse link",
       description:
         "Publish a 3D file as a Verse scene and return a link that opens in any browser, from a single product to a walkable building or a whole city. " +
-        "Use it when you have a public http(s) URL, or a path on this machine (local server only). If the user has the file but no public URL, use create_upload_link; to re-share an existing scene, use create_share_link. " +
+        "Use it when you have a public http(s) URL, or a path on this machine (local server only): a file, or a folder (a folder of GLB parts publishes as ONE scene with ONE link, for scenes bigger than one 4 GB GLB; a .gltf with its .bin and textures is packed or cut into parts). If the user has the file but no public URL, use create_upload_link; to re-share an existing scene, use create_share_link. " +
         "Parameters: `source` links must be directly downloadable (Dropbox dl=1, Google Drive 'anyone with the link', S3/R2/GCS presigned). Leave `kind`, `as` and `path` unset unless the guess would be wrong, e.g. a Gaussian-splat .ply is `kind` 'splat'. `visibility` applies once the build finishes. `wait_seconds` 0 returns as soon as the upload is accepted. " +
         "Formats: GLB, glTF, FBX, OBJ, IFC, USD/USDZ, PLY, SPLAT, LAS/LAZ/E57. " +
         "Limits: up to 1 GB per file on the free plan and 20 GB on paid plans; 20 uploads an hour per account, and files over 500 MB count against a smaller hourly allowance (2 on free). Files over 100 MB go up in resumable parts with progress notifications. A product usually builds in seconds; a large walkable scene can take many minutes, in which case status comes back 'compiling' and you poll get_scene_status. " +
         "Every call creates a new scene in the user's workspace, unlisted unless `visibility` says otherwise. Requires sign-in (connector sign-in, or VERSE_API_KEY for the local server).",
       inputSchema: {
-        source: z.string().min(1).max(4096).describe("Local file path (e.g. ~/Models/villa.glb) or a public http(s) URL to a 3D file."),
+        source: z.string().min(1).max(4096).describe("Local file or folder path (e.g. ~/Models/villa.glb, ~/Exports/city-parts/) or a public http(s) URL to a 3D file."),
         name: z.string().regex(/^[a-z0-9_-]{1,48}$/).optional().describe("Optional slug used as the scene id prefix, lowercase letters, digits, - and _."),
         kind: z.enum(KINDS).optional().describe("Force the file kind when the extension is ambiguous (e.g. 'splat' for a Gaussian-splat .ply). Normally detected from the bytes."),
         as: z.enum(["product", "interior", "building", "exterior"]).optional().describe("Say what the file is: a 'product' (a single object) or a walkable 'interior'/'building'/'exterior'. Local uploads only; otherwise detected."),
@@ -158,7 +174,51 @@ export function createVerseServer(opts: ServerOptions): McpServer {
         } catch {
           throw new ToolError(`No file exists at ${p}.`);
         }
-        if (!st.isFile()) throw new ToolError(`${p} is not a file; zip a folder (e.g. an OBJ with textures) first.`);
+        // A folder (GLB parts, a glTF with its files, a model with textures) or a
+        // .gltf: the CLI's push (one scene, one link; parts uploaded in parallel,
+        // resumable). Plain files keep the upload below.
+        if (st.isDirectory() || /\.gltf$/i.test(p)) {
+          if (!hasAccount) throw new ToolError("Publishing a folder or a glTF scene needs a Verse key; set VERSE_API_KEY to your account token or an API key.");
+          const core: any = await import("@ctruhtech/verse-sdk/node/cli" as string).catch(() => null);
+          if (!core?.push) throw new ToolError("This version of @ctruhtech/verse-sdk cannot publish folders; update it to 4.2 or later, or zip the folder and pass the zip.");
+          let last = 0;
+          let out: any;
+          try {
+            out = await core.push([p], {
+              server: apiBase,
+              token: opts.credentials.token,
+              name: a.name,
+              kind: a.kind,
+              wait: wait > 0,
+              private: a.visibility === "private",
+              waitTimeoutS: wait,
+              signal: extra?.signal,
+              env: { ...process.env, VERSE_TOKEN: "", VERSE_API_KEY: "", VERSE_SERVER: "" },
+              onEvent: (ev: any) => {
+                if (ev.type === "progress" && Date.now() - last > 2000) {
+                  last = Date.now();
+                  void notify((0.5 * ev.done) / Math.max(1, ev.total), 1, `Uploading ${basename(p)}: ${Math.round((100 * ev.done) / Math.max(1, ev.total))}%${ev.parts > 1 ? ` (${ev.partsDone} of ${ev.parts} parts)` : ""}`);
+                } else if (ev.type === "build") {
+                  const built = ev.parts ? ev.parts.filter((x: any) => x.status === "done").length : 0;
+                  void notify(0.5 + 0.5 * (ev.parts?.length ? built / ev.parts.length : 0), 1, `Building: ${ev.stage}`);
+                }
+              },
+            });
+          } catch (e: any) {
+            if (e instanceof core.CliError) throw new ToolError(e.message.replace(/`verse login`/g, "setting VERSE_API_KEY"));
+            throw e;
+          }
+          const done = out.status === "done";
+          const linkOut = out.link ? out.link.replace(apiBase, linkBase) : null;
+          const failed = (out.failedParts ?? []).length ? ` ${(out.failedParts ?? []).length} part(s) did not publish: ${(out.failedParts ?? []).map((f: any) => f.error).join("; ")}` : "";
+          const text = done
+            ? `Done. Open the scene: ${linkOut}.${failed}`
+            : out.mode === "parts"
+              ? `Uploaded ${out.parts} parts (${(out.bytes / 1e9).toFixed(2)} GB). The scene is building; this link opens what is built and fills in: ${linkOut}. Check it with get_scene_status (scene "${out.id}").${failed}`
+              : `Uploaded ${basename(p)}. The build is running; check it with get_scene_status (scene "${out.id}").`;
+          return ok(text, { scene: out.id, status: done ? "done" : "compiling", link: linkOut, ...(out.visibility ? { visibility: out.visibility } : {}) });
+        }
+        if (!st.isFile()) throw new ToolError(`${p} is not a file or a folder.`);
         if (st.size === 0) throw new ToolError(`${basename(p)} is empty.`);
         const blob = await openAsBlob(p); // file-backed, sliced lazily: a 5 GB file is never held in memory
         origin = `${basename(p)} (${(st.size / 1048576).toFixed(1)} MB)`;
@@ -212,7 +272,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
   );
 
   // ── get_scene_status ──────────────────────────────────────────────────
-  server.registerTool(
+  tool(
     "get_scene_status",
     {
       title: "Check a scene's build status",
@@ -278,7 +338,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
     return m[1];
   };
 
-  server.registerTool(
+  tool(
     "create_upload_link",
     {
       title: "Create an upload link for a file the user has",
@@ -303,7 +363,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "get_upload_link_status",
     {
       title: "Check an upload link",
@@ -336,7 +396,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
   );
 
   // ── list_scenes ───────────────────────────────────────────────────────
-  server.registerTool(
+  tool(
     "list_scenes",
     {
       title: "List your scenes",
@@ -368,7 +428,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
   );
 
   // ── create_share_link ─────────────────────────────────────────────────
-  server.registerTool(
+  tool(
     "create_share_link",
     {
       title: "Create a share link (set visibility)",
@@ -410,7 +470,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "revoke_share_link",
     {
       title: "Revoke a private share link",
@@ -436,7 +496,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
   );
 
   // ── get_embed_code ────────────────────────────────────────────────────
-  server.registerTool(
+  tool(
     "get_embed_code",
     {
       title: "Get embed code for a scene",
@@ -476,7 +536,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
     label: z.string().max(80).optional().describe("Chapter name."),
   });
 
-  server.registerTool(
+  tool(
     "list_camera_paths",
     {
       title: "List a scene's camera paths",
@@ -499,7 +559,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "set_camera_path",
     {
       title: "Create a camera path (guided tour)",
@@ -532,7 +592,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "reset_auto_camera_path",
     {
       title: "Plan the automatic tour",
@@ -556,7 +616,7 @@ export function createVerseServer(opts: ServerOptions): McpServer {
     }),
   );
 
-  server.registerTool(
+  tool(
     "delete_camera_path",
     {
       title: "Delete a camera path",
@@ -578,6 +638,86 @@ export function createVerseServer(opts: ServerOptions): McpServer {
       const r = await client.request<{ deleted: string; default: string | null }>(`/v1/scenes/${encodeURIComponent(id)}/paths/${encodeURIComponent(a.path_id)}`, { method: "DELETE", retries: 0 });
       return ok(`Deleted tour ${r.deleted}.${r.default ? ` The default tour is now ${r.default}.` : " No tour plays by default now; use reset_auto_camera_path or set_camera_path with make_default."}`, { scene: id, deleted: r.deleted, default: r.default ?? null });
     }),
+  );
+
+  // ── run_script (code mode) ────────────────────────────────────────────
+  // Chains several of the tools above in one call. The script runs in a
+  // QuickJS WebAssembly sandbox; each verse.* call is the real tool.
+  const scriptTools = [...registry.keys()];
+  cachedDeclaration ??= declarationFor([...registry.values()]);
+  const accountKey = accountKeyOf(opts.credentials.token, opts.credentials.apiKey);
+  tool(
+    "run_script",
+    {
+      title: "Run a script against the Verse API",
+      description:
+        "Run a short JavaScript script that chains several Verse calls and returns only the final result, instead of making one tool call per step. " +
+        "Use it for multi-step work such as upload, wait for the build, add a camera tour and make a share link; for a single step call that tool directly. " +
+        "`code` is the body of an async function: use await and `return` a JSON value. Inside it, `verse` has one async function per Verse tool, taking the same arguments as the tool and returning its structured result; a failed call throws an Error whose message is the tool's error. " +
+        "Only `verse`, `console.log` (captured into `logs`) and `sleep(ms)` are available: no network, files, timers, modules or process. Each run starts fresh; nothing is kept between runs. Await every call before returning. " +
+        `Limits: ${LIMITS.calls} verse calls, ${LIMITS.cpuMs / 1000} s of script CPU time (waiting on calls does not count), ${LIMITS.memoryBytes / 1048576} MB memory, \`timeout_seconds\` wall clock (default ${LIMITS.defaultTimeoutS}, max ${LIMITS.maxTimeoutS}; pass a higher value when waiting for a build), ${LIMITS.logLines} log lines or ${LIMITS.logBytes / 1024} KB, result up to ${LIMITS.resultBytes / 1024} KB, one script at a time per account. ` +
+        "Same sign-in, permissions and rate limits as the tools themselves" +
+        (opts.allowLocalFiles ? "." : "; this hosted server cannot read local files, so upload_scene needs a public URL here too.") +
+        "\n\nAPI:\n" +
+        cachedDeclaration +
+        "\n\nExample (timeout_seconds 900):\n" +
+        'const up = await verse.uploadScene({ source: "https://example.com/villa.glb", wait_seconds: 840 });\n' +
+        'if (up.status !== "done") return { sceneId: up.scene, status: up.status };\n' +
+        "await verse.resetAutoCameraPath({ scene: up.scene });\n" +
+        'const s = await verse.createShareLink({ scene: up.scene, visibility: "private", autoplay_tour: true });\n' +
+        "return { link: s.link, sceneId: up.scene };",
+      inputSchema: {
+        code: z.string().min(1).max(LIMITS.codeChars).describe("JavaScript: the body of an async function. Use `await verse.someTool({...})` and `return` the value you want back."),
+        timeout_seconds: z.number().int().min(1).max(LIMITS.maxTimeoutS).default(LIMITS.defaultTimeoutS).describe(`Wall-clock limit for the whole script in seconds (max ${LIMITS.maxTimeoutS}).`),
+      },
+      outputSchema: {
+        result: z.any().describe("The script's return value (null when it failed or was over the size cap)."),
+        logs: z.array(z.string()).describe("Lines written with console.log."),
+        calls: z.array(z.object({ tool: z.string(), ms: z.number(), ok: z.boolean() })).describe("Each verse call that completed, in order, with its duration and whether it succeeded."),
+        truncated: z.boolean().describe("True when the result or the logs were cut to fit the caps."),
+      },
+      annotations: { title: "Run a Verse script", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    },
+    async (a: any, extra: any): Promise<ToolResult> => {
+      const notify = progressNotifier(extra);
+      let tick = 0;
+      const onProgress = (message: string) => void notify(++tick, undefined, message);
+      onProgress("Starting the script");
+      let out;
+      try {
+        out = await runScript({
+          code: String(a.code),
+          timeoutSeconds: a.timeout_seconds ?? LIMITS.defaultTimeoutS,
+          accountKey,
+          tools: scriptTools,
+          signal: extra?.signal,
+          onProgress,
+          invoke: (name, args, signal, progress) => {
+            const spec = registry.get(name)!;
+            try { opts.onToolCall?.(`run_script>${name}`); } catch { /* counters never break a call */ }
+            // Nested progress is forwarded as text under run_script's own increasing counter.
+            const nested = {
+              signal,
+              _meta: { progressToken: "run_script" },
+              sendNotification: async (n: any) => { if (n?.params?.message) progress(String(n.params.message)); },
+            };
+            return callTool(spec, args, nested);
+          },
+        });
+      } catch (e) {
+        if (e instanceof BusyError) return { content: [{ type: "text", text: e.message }], isError: true };
+        return { content: [{ type: "text", text: plainError(e, hasAccount) }], isError: true };
+      }
+      const data = { result: out.result, logs: out.logs, calls: out.calls, truncated: out.truncated };
+      const done = out.calls.length ? ` Calls completed: ${out.calls.map((c) => `${c.tool} (${c.ok ? "ok" : "failed"})`).join(", ")}.` : " No verse calls completed.";
+      if (!out.ok) {
+        const where = out.error?.line ? ` at line ${out.error.line}` : "";
+        const text = `The script failed${where}: ${out.error?.message ?? "unknown error"}${/[.!?]$/.test(out.error?.message ?? "") ? "" : "."}${done}${out.notes.length ? ` ${out.notes.join(" ")}` : ""}`;
+        return { content: [{ type: "text", text: pub(text) }], structuredContent: pub(data), isError: true };
+      }
+      const notes = out.notes.length ? `\n${out.notes.join(" ")}` : "";
+      return ok(`${JSON.stringify(data)}${notes}`, data);
+    },
   );
 
   return server;
